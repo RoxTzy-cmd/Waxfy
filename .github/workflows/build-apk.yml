@@ -25,42 +25,56 @@ jobs:
 
       - name: Ekstrak ZIP, Rakit Proyek & Build APK
         run: |
-          unzip VINYL_flutter_project.zip -d extracted
-          flutter create temp_app --project-name vinyl
-          cp -r extracted/vinyl/lib/* temp_app/lib/
-          cp extracted/vinyl/pubspec.yaml temp_app/pubspec.yaml
-          if [ -f "extracted/vinyl/android-overrides/AndroidManifest.xml" ]; then
-            cp extracted/vinyl/android-overrides/AndroidManifest.xml temp_app/android/app/src/main/AndroidManifest.xml
+          unzip -q VINYL_flutter_project.zip -d extracted
+          SRC_DIR=$(dirname $(find extracted -name "pubspec.yaml" | head -n 1))
+          
+          flutter create temp_app --project-name vinyl --org com.waxfy
+          rm -rf temp_app/test
+          cp -r "$SRC_DIR/lib/"* temp_app/lib/
+          cp "$SRC_DIR/pubspec.yaml" temp_app/pubspec.yaml
+          
+          if [ -d "$SRC_DIR/assets" ]; then
+            cp -r "$SRC_DIR/assets" temp_app/
           fi
-          if [ -f "extracted/vinyl/android-overrides/MainActivity.kt" ]; then
-            find temp_app/android/app/src/main/kotlin -name "MainActivity.kt" -exec cp extracted/vinyl/android-overrides/MainActivity.kt {} \;
+          if [ -f "$SRC_DIR/android-overrides/AndroidManifest.xml" ]; then
+            cp "$SRC_DIR/android-overrides/AndroidManifest.xml" temp_app/android/app/src/main/AndroidManifest.xml
           fi
+          if [ -f "$SRC_DIR/android-overrides/MainActivity.kt" ]; then
+            TARGET_KT=$(find temp_app/android/app/src/main/kotlin -name "MainActivity.kt" | head -n 1)
+            PKG=$(grep -m 1 "^package " "$TARGET_KT" | awk '{print $2}')
+            cp "$SRC_DIR/android-overrides/MainActivity.kt" "$TARGET_KT"
+            if [ -n "$PKG" ]; then
+              sed -i "1s/^package .*/package $PKG/" "$TARGET_KT"
+            fi
+          fi
+
+          echo "kotlin.jvm.target.validation.mode=ignore" >> temp_app/android/gradle.properties
 
           cd temp_app
           flutter pub get
 
-          # Perbaikan namespace & samakan versi JVM Java/Kotlin ke 17 di plugin lama
-          python3 -c '
-          import glob, os, re
-          for gradle in glob.glob(os.path.expanduser("~/.pub-cache/hosted/pub.dev/*/android/build.gradle")):
-              with open(gradle, "r") as f:
-                  content = f.read()
-              if "namespace" not in content and "android {" in content:
-                  manifest = os.path.join(os.path.dirname(gradle), "src/main/AndroidManifest.xml")
-                  pkg = "com.example.plugin"
-                  if os.path.exists(manifest):
-                      m = re.search(r"package=[\"\x27]([^\"\x27]+)[\"\x27]", open(manifest).read())
-                      if m: pkg = m.group(1)
-                  content = content.replace("android {", f"android {{\n    namespace \"{pkg}\"", 1)
-              content = content.replace("JavaVersion.VERSION_1_8", "JavaVersion.VERSION_17")
-              content = content.replace("JavaVersion.VERSION_11", "JavaVersion.VERSION_17")
-              content = content.replace("jvmTarget = '\''1.8'\''", "jvmTarget = '\''17'\''")
-              content = content.replace("jvmTarget = '\''11'\''", "jvmTarget = '\''17'\''")
-              content = content.replace("jvmTarget = \"1.8\"", "jvmTarget = \"17\"")
-              content = content.replace("jvmTarget = \"11\"", "jvmTarget = \"17\"")
-              with open(gradle, "w") as f:
-                  f.write(content)
-          '
+          python3 -c 'import glob, os, re; [open(g, "w").write(re.sub(r"jvmTarget\s*=\s*[\x27\"](1\.8|11)[\x27\"]", "jvmTarget = \"17\"", re.sub(r"JavaVersion\.VERSION_1_[0-9]+|JavaVersion\.VERSION_11", "JavaVersion.VERSION_17", open(g).read().replace("android {", f"android {{\n    namespace \"{re.search(r\"package=[\\x27\\\"]([^\\x27\\\"]+)[\\x27\\\"]\", open(os.path.join(os.path.dirname(g), \"src/main/AndroidManifest.xml\")).read()).group(1) if os.path.exists(os.path.join(os.path.dirname(g), \"src/main/AndroidManifest.xml\")) and re.search(r\"package=[\\x27\\\"]([^\\x27\\\"]+)[\\x27\\\"]\", open(os.path.join(os.path.dirname(g), \"src/main/AndroidManifest.xml\")).read()) else \"com.example.plugin\"}\"", 1) if "namespace" not in open(g).read() and "android {" in open(g).read() else open(g).read())))) for g in glob.glob(os.path.expanduser("~/.pub-cache/hosted/pub.dev/*/android/build.gradle"))]'
+
+          mkdir -p ~/.gradle/init.d
+          cat << 'GRADLE_EOF' > ~/.gradle/init.d/fix-jvm.gradle
+          allprojects {
+              afterEvaluate { project ->
+                  if (project.hasProperty("android")) {
+                      project.android {
+                          compileOptions {
+                              sourceCompatibility JavaVersion.VERSION_17
+                              targetCompatibility JavaVersion.VERSION_17
+                          }
+                      }
+                  }
+                  project.tasks.matching { it.class.name.contains("KotlinCompile") }.configureEach {
+                      kotlinOptions {
+                          jvmTarget = "17"
+                      }
+                  }
+              }
+          }
+          GRADLE_EOF
 
           flutter build apk --release
 
