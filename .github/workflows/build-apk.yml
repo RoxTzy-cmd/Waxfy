@@ -35,6 +35,21 @@ jobs:
           if [ -f "extracted/vinyl/android-overrides/MainActivity.kt" ]; then
             find temp_app/android/app/src/main/kotlin -name "MainActivity.kt" -exec cp extracted/vinyl/android-overrides/MainActivity.kt {} \;
           fi
+          
+          # Perbaikan otomatis namespace untuk plugin lama (on_audio_query_android, dll)
+          cat << 'EOF' >> temp_app/android/build.gradle.kts
+          subprojects {
+              afterEvaluate {
+                  if (extensions.findByName("android") != null) {
+                      val androidExt = extensions.getByName("android") as com.android.build.gradle.BaseExtension
+                      if (androidExt.namespace == null) {
+                          androidExt.namespace = group.toString()
+                      }
+                  }
+              }
+          }
+          EOF
+
           cd temp_app
           flutter pub get
           flutter build apk --release
