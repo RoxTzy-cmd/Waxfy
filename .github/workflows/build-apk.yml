@@ -39,7 +39,7 @@ jobs:
           cd temp_app
           flutter pub get
 
-          # Suntikkan namespace langsung ke plugin lama di pub-cache jika belum ada
+          # Perbaikan namespace & samakan versi JVM Java/Kotlin ke 17 di plugin lama
           python3 -c '
           import glob, os, re
           for gradle in glob.glob(os.path.expanduser("~/.pub-cache/hosted/pub.dev/*/android/build.gradle")):
@@ -52,8 +52,14 @@ jobs:
                       m = re.search(r"package=[\"\x27]([^\"\x27]+)[\"\x27]", open(manifest).read())
                       if m: pkg = m.group(1)
                   content = content.replace("android {", f"android {{\n    namespace \"{pkg}\"", 1)
-                  with open(gradle, "w") as f:
-                      f.write(content)
+              content = content.replace("JavaVersion.VERSION_1_8", "JavaVersion.VERSION_17")
+              content = content.replace("JavaVersion.VERSION_11", "JavaVersion.VERSION_17")
+              content = content.replace("jvmTarget = '\''1.8'\''", "jvmTarget = '\''17'\''")
+              content = content.replace("jvmTarget = '\''11'\''", "jvmTarget = '\''17'\''")
+              content = content.replace("jvmTarget = \"1.8\"", "jvmTarget = \"17\"")
+              content = content.replace("jvmTarget = \"11\"", "jvmTarget = \"17\"")
+              with open(gradle, "w") as f:
+                  f.write(content)
           '
 
           flutter build apk --release
@@ -63,4 +69,3 @@ jobs:
         with:
           name: waxfy-release-apk
           path: temp_app/build/app/outputs/flutter-apk/app-release.apk
-
