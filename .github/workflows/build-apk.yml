@@ -3,34 +3,47 @@ name: Build Waxfy APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Ambil kode dari GitHub
+      # 1. Ambil source code dari repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Siapkan Java 17
+      # 2. Java 17
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Siapkan Flutter
+      # 3. Flutter stable
+      - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
 
-      - name: Ekstrak proyek Flutter
+      # 4. Ekstrak proyek
+      - name: Extract Flutter Project
         run: |
+          if [ ! -f VINYL_flutter_project.zip ]; then
+            echo "ERROR: VINYL_flutter_project.zip tidak ditemukan!"
+            exit 1
+          fi
+
           unzip -q VINYL_flutter_project.zip -d extracted
-          SRC_DIR=$(dirname "$(find extracted -name pubspec.yaml | head -n 1)")
+
+          SRC_DIR="extracted/vinyl"
 
           if [ ! -f "$SRC_DIR/pubspec.yaml" ]; then
-            echo "pubspec.yaml tidak ditemukan!"
+            echo "ERROR: pubspec.yaml tidak ditemukan!"
             exit 1
           fi
 
@@ -41,28 +54,42 @@ jobs:
           cp -r "$SRC_DIR/lib/." temp_app/lib/
           cp "$SRC_DIR/pubspec.yaml" temp_app/pubspec.yaml
 
+          # Salin assets jika tersedia
           if [ -d "$SRC_DIR/assets" ]; then
             cp -r "$SRC_DIR/assets" temp_app/
           fi
 
-          cp "$SRC_DIR/android-overrides/AndroidManifest.xml" \
-            temp_app/android/app/src/main/AndroidManifest.xml
-
-          TARGET_KT=$(find temp_app/android/app/src/main/kotlin \
-            -name MainActivity.kt | head -n 1)
-
-          PKG=$(grep -m 1 '^package ' "$TARGET_KT" | awk '{print $2}')
-
-          cp "$SRC_DIR/android-overrides/MainActivity.kt" "$TARGET_KT"
-
-          if [ -n "$PKG" ]; then
-            sed -i "1s/^package .*/package $PKG/" "$TARGET_KT"
+          # Salin AndroidManifest
+          if [ -f "$SRC_DIR/android-overrides/AndroidManifest.xml" ]; then
+            cp "$SRC_DIR/android-overrides/AndroidManifest.xml" \
+              temp_app/android/app/src/main/AndroidManifest.xml
           fi
 
+          # Salin MainActivity
+          if [ -f "$SRC_DIR/android-overrides/MainActivity.kt" ]; then
+            TARGET_KT=$(find temp_app/android/app/src/main/kotlin \
+              -name MainActivity.kt | head -n 1)
+
+            if [ -z "$TARGET_KT" ]; then
+              echo "ERROR: MainActivity.kt tidak ditemukan!"
+              exit 1
+            fi
+
+            PKG=$(grep -m 1 '^package ' "$TARGET_KT" | awk '{print $2}')
+
+            cp "$SRC_DIR/android-overrides/MainActivity.kt" "$TARGET_KT"
+
+            if [ -n "$PKG" ]; then
+              sed -i "1s/^package .*/package $PKG/" "$TARGET_KT"
+            fi
+          fi
+
+          # Ganti nama aplikasi
           sed -i 's/android:label="VINYL"/android:label="Waxfy"/' \
             temp_app/android/app/src/main/AndroidManifest.xml
 
-      - name: Atur Android SDK
+      # 5. Atur Android SDK minimum
+      - name: Configure Android SDK
         run: |
           python3 - <<'PY'
           import glob
@@ -70,8 +97,11 @@ jobs:
 
           files = glob.glob("temp_app/android/app/build.gradle*")
 
+          if not files:
+              raise SystemExit("ERROR: Android app Gradle file tidak ditemukan!")
+
           for path in files:
-              with open(path) as f:
+              with open(path, "r") as f:
                   content = f.read()
 
               content = re.sub(
@@ -88,13 +118,17 @@ jobs:
 
               with open(path, "w") as f:
                   f.write(content)
+
+              print("SDK configured:", path)
           PY
 
-      - name: Ambil dependencies Flutter
+      # 6. Ambil dependencies
+      - name: Flutter Pub Get
         working-directory: temp_app
         run: flutter pub get
 
-      - name: Perbaiki namespace plugin Android
+      # 7. Perbaiki namespace plugin audio
+      - name: Fix Audio Query Plugin Namespace
         run: |
           python3 - <<'PY'
           import glob
@@ -105,11 +139,16 @@ jobs:
               "on_audio_query_android-*/android/build.gradle"
           )
 
+          if not paths:
+              raise SystemExit(
+                  "ERROR: on_audio_query_android Gradle file tidak ditemukan!"
+              )
+
           for path in paths:
-              with open(path) as f:
+              with open(path, "r") as f:
                   content = f.read()
 
-              if "namespace" not in content:
+              if not re.search(r'\bnamespace\s+', content):
                   content = re.sub(
                       r'android\s*\{',
                       'android {\n    namespace "com.lucasjosino.on_audio_query"',
@@ -117,22 +156,54 @@ jobs:
                       count=1
                   )
 
-                  with open(path, "w") as f:
-                      f.write(content)
+              with open(path, "w") as f:
+                  f.write(content)
 
-              print("Plugin diperiksa:", path)
-
-          if not paths:
-              print("Plugin on_audio_query_android tidak ditemukan.")
+              print("Namespace checked:", path)
           PY
 
+      # 8. Paksa semua Java dan Kotlin menggunakan JVM 17
+      - name: Force Java and Kotlin JVM 17
+        run: |
+          mkdir -p ~/.gradle/init.d
+
+          cat <<'GRADLE_EOF' > ~/.gradle/init.d/force-jvm17.gradle
+
+          allprojects {
+              afterEvaluate { project ->
+
+                  project.tasks.withType(
+                      org.gradle.api.tasks.compile.JavaCompile
+                  ).configureEach {
+                      sourceCompatibility = '17'
+                      targetCompatibility = '17'
+                  }
+
+                  project.tasks.configureEach { task ->
+
+                      if (task.class.name.contains("KotlinCompile")) {
+                          task.kotlinOptions.jvmTarget = "17"
+                      }
+
+                  }
+              }
+          }
+
+          GRADLE_EOF
+
+      # 9. Build APK Release
       - name: Build APK Release
         working-directory: temp_app
-        run: flutter build apk --release
+        run: |
+          flutter clean
+          flutter pub get
+          flutter build apk --release
 
-      - name: Simpan File APK
+      # 10. Upload APK
+      - name: Upload Waxfy APK
         uses: actions/upload-artifact@v4
         with:
-          name: waxfy-release-apk
+          name: Waxfy-Release-APK
           path: temp_app/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+          retention-days: 14
