@@ -35,23 +35,27 @@ jobs:
           if [ -f "extracted/vinyl/android-overrides/MainActivity.kt" ]; then
             find temp_app/android/app/src/main/kotlin -name "MainActivity.kt" -exec cp extracted/vinyl/android-overrides/MainActivity.kt {} \;
           fi
-          
-          # Perbaikan otomatis namespace untuk plugin lama (on_audio_query_android, dll)
-          cat << 'EOF' >> temp_app/android/build.gradle.kts
-          subprojects {
-              afterEvaluate {
-                  if (extensions.findByName("android") != null) {
-                      val androidExt = extensions.getByName("android") as com.android.build.gradle.BaseExtension
-                      if (androidExt.namespace == null) {
-                          androidExt.namespace = group.toString()
-                      }
-                  }
-              }
-          }
-          EOF
 
           cd temp_app
           flutter pub get
+
+          # Suntikkan namespace langsung ke plugin lama di pub-cache jika belum ada
+          python3 -c '
+          import glob, os, re
+          for gradle in glob.glob(os.path.expanduser("~/.pub-cache/hosted/pub.dev/*/android/build.gradle")):
+              with open(gradle, "r") as f:
+                  content = f.read()
+              if "namespace" not in content and "android {" in content:
+                  manifest = os.path.join(os.path.dirname(gradle), "src/main/AndroidManifest.xml")
+                  pkg = "com.example.plugin"
+                  if os.path.exists(manifest):
+                      m = re.search(r"package=[\"\x27]([^\"\x27]+)[\"\x27]", open(manifest).read())
+                      if m: pkg = m.group(1)
+                  content = content.replace("android {", f"android {{\n    namespace \"{pkg}\"", 1)
+                  with open(gradle, "w") as f:
+                      f.write(content)
+          '
+
           flutter build apk --release
 
       - name: Simpan File APK
@@ -59,3 +63,4 @@ jobs:
         with:
           name: waxfy-release-apk
           path: temp_app/build/app/outputs/flutter-apk/app-release.apk
+
