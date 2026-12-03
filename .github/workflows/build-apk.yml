@@ -3,11 +3,12 @@ name: Build Waxfy APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Ambil kode dari GitHub
         uses: actions/checkout@v4
@@ -15,72 +16,123 @@ jobs:
       - name: Siapkan Java 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
       - name: Siapkan Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: 'stable'
+          channel: stable
 
-      - name: Ekstrak ZIP, Rakit Proyek & Build APK
+      - name: Ekstrak proyek Flutter
         run: |
           unzip -q VINYL_flutter_project.zip -d extracted
-          SRC_DIR=$(dirname $(find extracted -name "pubspec.yaml" | head -n 1))
-          
-          flutter create temp_app --project-name vinyl --org com.waxfy
-          rm -rf temp_app/test
-          cp -r "$SRC_DIR/lib/"* temp_app/lib/
+          SRC_DIR=$(dirname "$(find extracted -name pubspec.yaml | head -n 1)")
+
+          if [ ! -f "$SRC_DIR/pubspec.yaml" ]; then
+            echo "pubspec.yaml tidak ditemukan!"
+            exit 1
+          fi
+
+          flutter create temp_app \
+            --project-name vinyl \
+            --org com.waxfy
+
+          cp -r "$SRC_DIR/lib/." temp_app/lib/
           cp "$SRC_DIR/pubspec.yaml" temp_app/pubspec.yaml
-          
+
           if [ -d "$SRC_DIR/assets" ]; then
             cp -r "$SRC_DIR/assets" temp_app/
           fi
-          if [ -f "$SRC_DIR/android-overrides/AndroidManifest.xml" ]; then
-            cp "$SRC_DIR/android-overrides/AndroidManifest.xml" temp_app/android/app/src/main/AndroidManifest.xml
+
+          cp "$SRC_DIR/android-overrides/AndroidManifest.xml" \
+            temp_app/android/app/src/main/AndroidManifest.xml
+
+          TARGET_KT=$(find temp_app/android/app/src/main/kotlin \
+            -name MainActivity.kt | head -n 1)
+
+          PKG=$(grep -m 1 '^package ' "$TARGET_KT" | awk '{print $2}')
+
+          cp "$SRC_DIR/android-overrides/MainActivity.kt" "$TARGET_KT"
+
+          if [ -n "$PKG" ]; then
+            sed -i "1s/^package .*/package $PKG/" "$TARGET_KT"
           fi
-          if [ -f "$SRC_DIR/android-overrides/MainActivity.kt" ]; then
-            TARGET_KT=$(find temp_app/android/app/src/main/kotlin -name "MainActivity.kt" | head -n 1)
-            PKG=$(grep -m 1 "^package " "$TARGET_KT" | awk '{print $2}')
-            cp "$SRC_DIR/android-overrides/MainActivity.kt" "$TARGET_KT"
-            if [ -n "$PKG" ]; then
-              sed -i "1s/^package .*/package $PKG/" "$TARGET_KT"
-            fi
-          fi
 
-          echo "kotlin.jvm.target.validation.mode=ignore" >> temp_app/android/gradle.properties
+          sed -i 's/android:label="VINYL"/android:label="Waxfy"/' \
+            temp_app/android/app/src/main/AndroidManifest.xml
 
-          cd temp_app
-          flutter pub get
+      - name: Atur Android SDK
+        run: |
+          python3 - <<'PY'
+          import glob
+          import re
 
-          echo "aW1wb3J0IGdsb2IsIG9zLCByZQoKZm9yIGcgIGluIGdsb2IuZ2xvYihvcy5wYXRoLmV4cGFuZHVzZXIoIn4vLnB1Yi1jYWNoZS9ob3N0ZWQvcHViLmRldi8qL2FuZHJvaWQvYnVpbGQuZ3JhZGxlIikpOgogICAgd2l0aCBvcGVuKGcsICJyIikgYXMgZjoKICAgICAgICBjID0gZi5yZWFkKCkKICAgIGlmICJuYW1lc3BhY2UiIG5vdCBpbiBjIGFuZCAiYW5kcm9pZCB7IiBpbiBjOgogICAgICAgIG0gPSBvcy5wYXRoLmpvaW4ob3MucGF0aC5kaXJuYW1lKGcpLCAic3JjL21haW4vQW5kcm9pZE1hbmlmZXN0LnhtbCIpCiAgICAgICAgcGtnID0gImNvbS5leGFtcGxlLnBsdWdpbiIKICAgICAgICBpZiBvcy5wYXRoLmV4aXN0cyhtKToKICAgICAgICAgICAgbWF0Y2ggPSByZS5zZWFyY2gocidwYWNrYWdlPVsiXCddKFteIlwnXSspWyJcJ10nLCBvcGVuKG0pLnJlYWQoKSkKICAgICAgICAgICAgaWYgbWF0Y2g6IHBrZyA9IG1hdGNoLmdyb3VwKDEpCiAgICAgICAgYyA9IGMucmVwbGFjZSgiYW5kcm9pZCB7IiwgZidhbWRyb2lkIHt7XG4gICAgbmFtZXNwYWNlICJ7cGtnfSInLCAxKQogICAgYyA9IHJlLnN1YihyJ0phdmFWZXJzaW9uXC5WRVJTSU9OXzFfWzAtOV0rfEphdmFWZXJzaW9uXC5WRVJTSU9OXzExJywgJ0phdmFWZXJzaW9uLlZFUlNJT05fMTcnLCBjKQogICAgYyA9IHJlLnN1YihyJ2p2bVRhcmdldFxzKj1ccypbIlwnXSgxXC44fDExKVsiXCddJywgJ2p2bVRhcmdldCA9ICIxNyInLCBjKQogICAgd2l0aCBvcGVuKGcsICJ3IikgYXMgZjoKICAgICAgICBmLndyaXRlKGMpCg==" | sed 's/YW1kcm9pZCB7/YW5kcm9pZCB7/g' | base64 -d > fix_plugins.py
-          python3 fix_plugins.py
+          files = glob.glob("temp_app/android/app/build.gradle*")
 
-          mkdir -p ~/.gradle/init.d
-          cat << 'GRADLE_EOF' > ~/.gradle/init.d/fix-jvm.gradle
-          allprojects {
-              afterEvaluate { project ->
-                  if (project.hasProperty("android")) {
-                      project.android {
-                          compileOptions {
-                              sourceCompatibility JavaVersion.VERSION_17
-                              targetCompatibility JavaVersion.VERSION_17
-                          }
-                      }
-                  }
-                  project.tasks.matching { it.class.name.contains("KotlinCompile") }.configureEach {
-                      kotlinOptions {
-                          jvmTarget = "17"
-                      }
-                  }
-              }
-          }
-          GRADLE_EOF
+          for path in files:
+              with open(path) as f:
+                  content = f.read()
 
-          flutter build apk --release
+              content = re.sub(
+                  r'minSdk\s*=\s*flutter\.minSdkVersion',
+                  'minSdk = 24',
+                  content
+              )
+
+              content = re.sub(
+                  r'minSdkVersion\s+flutter\.minSdkVersion',
+                  'minSdkVersion 24',
+                  content
+              )
+
+              with open(path, "w") as f:
+                  f.write(content)
+          PY
+
+      - name: Ambil dependencies Flutter
+        working-directory: temp_app
+        run: flutter pub get
+
+      - name: Perbaiki namespace plugin Android
+        run: |
+          python3 - <<'PY'
+          import glob
+          import re
+
+          paths = glob.glob(
+              "/home/runner/.pub-cache/hosted/pub.dev/"
+              "on_audio_query_android-*/android/build.gradle"
+          )
+
+          for path in paths:
+              with open(path) as f:
+                  content = f.read()
+
+              if "namespace" not in content:
+                  content = re.sub(
+                      r'android\s*\{',
+                      'android {\n    namespace "com.lucasjosino.on_audio_query"',
+                      content,
+                      count=1
+                  )
+
+                  with open(path, "w") as f:
+                      f.write(content)
+
+              print("Plugin diperiksa:", path)
+
+          if not paths:
+              print("Plugin on_audio_query_android tidak ditemukan.")
+          PY
+
+      - name: Build APK Release
+        working-directory: temp_app
+        run: flutter build apk --release
 
       - name: Simpan File APK
         uses: actions/upload-artifact@v4
         with:
           name: waxfy-release-apk
           path: temp_app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
