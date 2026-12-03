@@ -1,0 +1,46 @@
+name: Build Waxfy APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ambil kode dari GitHub
+        uses: actions/checkout@v4
+
+      - name: Siapkan Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Siapkan Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Ekstrak ZIP, Rakit Proyek & Build APK
+        run: |
+          unzip VINYL_flutter_project.zip -d extracted
+          flutter create temp_app --project-name vinyl
+          cp -r extracted/vinyl/lib/* temp_app/lib/
+          cp extracted/vinyl/pubspec.yaml temp_app/pubspec.yaml
+          if [ -f "extracted/vinyl/android-overrides/AndroidManifest.xml" ]; then
+            cp extracted/vinyl/android-overrides/AndroidManifest.xml temp_app/android/app/src/main/AndroidManifest.xml
+          fi
+          if [ -f "extracted/vinyl/android-overrides/MainActivity.kt" ]; then
+            find temp_app/android/app/src/main/kotlin -name "MainActivity.kt" -exec cp extracted/vinyl/android-overrides/MainActivity.kt {} \;
+          fi
+          cd temp_app
+          flutter pub get
+          flutter build apk --release
+
+      - name: Simpan File APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: waxfy-release-apk
+          path: temp_app/build/app/outputs/flutter-apk/app-release.apk
